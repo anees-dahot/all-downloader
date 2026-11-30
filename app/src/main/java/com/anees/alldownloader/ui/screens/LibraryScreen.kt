@@ -99,6 +99,7 @@ class LibraryActions(
     val onCopied: () -> Unit,
     val onRemoveMissing: () -> Unit,
     val onOpenSource: (DownloadRecord) -> Unit,
+    val onConvert: (DownloadRecord, String) -> Unit,
 )
 
 @Composable
@@ -118,6 +119,7 @@ fun LibraryScreen(
     var selecting by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf(setOf<String>()) }
     var sortOpen by remember { mutableStateOf(false) }
+    var statsOpen by remember { mutableStateOf(false) }
     val totalBytes = remember(all) { all.sumOf { it.sizeBytes } }
     BackHandler(selecting) { selecting = false; selected = emptySet() }
 
@@ -141,6 +143,7 @@ fun LibraryScreen(
                             }
                         }
                     }
+                    if (!selecting) TextAction("Stats", { h.tap(); statsOpen = true })
                     TextAction(if (selecting) "Done" else "Select", { h.tap(); selecting = !selecting; selected = emptySet() }, bold = selecting)
                 }
             },
@@ -225,6 +228,8 @@ fun LibraryScreen(
         }
     }
 
+    if (statsOpen) StatsSheet { statsOpen = false }
+
     confirm?.let { recs ->
         val one = recs.size == 1
         AlertDialog(
@@ -279,12 +284,13 @@ private fun LibraryRow(
 ) {
     val c = AppTheme.c
     var menu by remember { mutableStateOf(false) }
+    var compress by remember { mutableStateOf(false) }
     val clip = LocalClipboardManager.current
     val h = rememberHaptics()
     val icon = when (rec.kind) { Kind.AUDIO -> Icons.Rounded.MusicNote; Kind.VIDEO -> Icons.Rounded.Movie; Kind.OTHER -> Icons.Rounded.InsertDriveFile }
     Box {
         Row(
-            Modifier.fillMaxWidth().rowPress(onLongClick = { if (!selecting) { h.confirm(); menu = true } }, onClick = onTap)
+            Modifier.fillMaxWidth().rowPress(onLongClick = { if (!selecting) { h.confirm(); compress = false; menu = true } }, onClick = onTap)
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -316,9 +322,22 @@ private fun LibraryRow(
         }
         // Context menu (long press), anchored to the row.
         DropdownMenu(menu, { menu = false }, shape = RoundedCornerShape(14.dp), containerColor = c.card) {
+            if (compress) {
+                listOf("720", "480", "360").forEach { p ->
+                    DropdownMenuItem({ Text("${p}p") }, { menu = false; a.onConvert(rec, p) })
+                }
+                DropdownMenuItem({ Text("Back", color = c.secondary) }, { compress = false })
+                return@DropdownMenu
+            }
             DropdownMenuItem({ Text("Share") }, { menu = false; a.onShare(listOf(rec)) }, trailingIcon = { Icon(Icons.Rounded.Share, null) }, enabled = !missing)
             DropdownMenuItem({ Text("Copy Source Link") }, { menu = false; clip.setText(AnnotatedString(rec.url)); a.onCopied() }, trailingIcon = { Icon(Icons.Rounded.ContentCopy, null) })
             DropdownMenuItem({ Text("Open Source Page") }, { menu = false; a.onOpenSource(rec) }, trailingIcon = { Icon(Icons.Rounded.Language, null) })
+            if (!missing && rec.kind != Kind.OTHER && rec.outName?.endsWith(".mp3", true) != true) {
+                DropdownMenuItem({ Text("Convert to MP3") }, { menu = false; a.onConvert(rec, "mp3") }, trailingIcon = { Icon(Icons.Rounded.MusicNote, null) })
+            }
+            if (!missing && rec.kind == Kind.VIDEO) {
+                DropdownMenuItem({ Text("Compress Video") }, { compress = true }, trailingIcon = { Icon(Icons.Rounded.Movie, null) })
+            }
             DropdownMenuItem({ Text("Download Again") }, { menu = false; a.onRedownload(rec) }, trailingIcon = { Icon(Icons.Rounded.Download, null) })
             DropdownMenuItem({ Text("Select") }, { menu = false; onSelectStart() }, trailingIcon = { Icon(androidx.compose.material.icons.Icons.Rounded.CheckCircle, null) })
             DropdownMenuItem({ Text("Delete…", color = c.red) }, { menu = false; onDelete() }, trailingIcon = { Icon(Icons.Rounded.Delete, null, tint = c.red) })

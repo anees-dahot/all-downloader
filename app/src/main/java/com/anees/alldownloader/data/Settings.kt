@@ -19,9 +19,9 @@ enum class Accent(val label: String, val light: Long, val dark: Long) {
 enum class ShareAction(val label: String) { ASK("Show quick sheet"), INSTANT("Download right away") }
 enum class NameTemplate(val label: String, val pattern: String) {
     TITLE("Title", "%(title).80B"),
-    UPLOADER_TITLE("Uploader - Title", "%(uploader).40B - %(title).80B"),
-    TITLE_DATE("Title (Date)", "%(title).80B (%(upload_date>%Y-%m-%d)s)"),
-    DATE_TITLE("Date Title", "%(upload_date>%Y-%m-%d)s %(title).80B"),
+    UPLOADER_TITLE("Uploader - Title", "%(uploader,channel,creator|Unknown).40B - %(title).80B"),
+    TITLE_DATE("Title (Date)", "%(title).80B (%(upload_date>%Y-%m-%d,release_date>%Y-%m-%d|undated)s)"),
+    DATE_TITLE("Date Title", "%(upload_date>%Y-%m-%d,release_date>%Y-%m-%d|)s %(title).80B"),
 }
 enum class EngineChannel(val label: String) { STABLE("Stable"), NIGHTLY("Nightly") }
 

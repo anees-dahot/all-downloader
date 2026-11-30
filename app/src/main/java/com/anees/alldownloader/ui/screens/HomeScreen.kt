@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.InsertDriveFile
 import androidx.compose.material.icons.rounded.IosShare
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MusicNote
@@ -125,6 +126,7 @@ class HomeActions(
     val onWatch: () -> Unit,
     val onFormat: (String?, Set<String>) -> Unit,
     val onSplit: (Boolean) -> Unit,
+    val onMore: () -> Unit,
 )
 
 @Composable
@@ -133,7 +135,7 @@ fun HomeScreen(state: HomeState, engine: EngineState, clipOffer: String?, watchi
     val focus = LocalFocusManager.current
     val h = rememberHaptics()
     val info = state.info
-    LargeTitleList("Grab", modifier.imePadding(), actions = { EnginePill(engine) }) {
+    LargeTitleList("Grab", modifier.imePadding(), actions = { BrowseButton(); EnginePill(engine) }) {
         item(key = "clip") {
             AnimatedVisibility(
                 clipOffer != null && state.info == null && !state.loading,
@@ -150,7 +152,13 @@ fun HomeScreen(state: HomeState, engine: EngineState, clipOffer: String?, watchi
             info?.isPlaylist == true -> {
                 item(key = "pl-head") { PlaylistHeader(info, state, watching, a) }
                 itemsIndexed(info.entries, key = { _, e -> "e-" + e.id }) { i, e ->
-                    EntryRow(e, e.id in state.selected, first = i == 0, last = i == info.entries.lastIndex) { h.tap(); a.onToggle(e.id) }
+                    EntryRow(e, e.id in state.selected, e.id in state.savedIds, first = i == 0, last = i == info.entries.lastIndex) { h.tap(); a.onToggle(e.id) }
+                }
+                if (info.isSearch && info.url.startsWith("ytsearch25:")) item(key = "pl-more") {
+                    PillButton(
+                        "More results", { h.tap(); a.onMore() }, Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp),
+                        container = AppTheme.c.fill, content = AppTheme.c.label, height = 46.dp, loading = state.loadingMore,
+                    )
                 }
                 item(key = "pl-go") {
                     PillButton(
@@ -310,7 +318,7 @@ internal fun CheckCircle(checked: Boolean, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun EntryRow(e: PlaylistEntry, checked: Boolean, first: Boolean, last: Boolean, onToggle: () -> Unit) {
+private fun EntryRow(e: PlaylistEntry, checked: Boolean, saved: Boolean, first: Boolean, last: Boolean, onToggle: () -> Unit) {
     val c = AppTheme.c
     val shape = RoundedCornerShape(topStart = if (first) 14.dp else 0.dp, topEnd = if (first) 14.dp else 0.dp, bottomStart = if (last) 14.dp else 0.dp, bottomEnd = if (last) 14.dp else 0.dp)
     Column(Modifier.padding(horizontal = 16.dp).clip(shape).background(c.card)) {
@@ -321,11 +329,23 @@ private fun EntryRow(e: PlaylistEntry, checked: Boolean, first: Boolean, last: B
             HGap(12.dp)
             Column(Modifier.weight(1f)) {
                 Text(e.title, style = TextStyles.subhead, maxLines = 2, overflow = TextOverflow.Ellipsis, color = if (checked) c.label else c.secondary)
-                if (e.durationSec > 0) Text(fmtDuration(e.durationSec), style = TextStyles.numeric.copy(fontSize = TextStyles.caption.fontSize), color = c.secondary)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (saved) { Tag("SAVED", c.green); HGap(6.dp) }
+                    if (e.durationSec > 0) Text(fmtDuration(e.durationSec), style = TextStyles.numeric.copy(fontSize = TextStyles.caption.fontSize), color = c.secondary)
+                }
             }
         }
         if (!last) Separator(50.dp)
     }
+}
+
+@Composable
+private fun BrowseButton() {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    Box(
+        Modifier.size(36.dp).clip(CircleShape).pressable(scale = 0.88f) { ctx.startActivity(android.content.Intent(ctx, com.anees.alldownloader.BrowserActivity::class.java)) },
+        contentAlignment = Alignment.Center,
+    ) { Icon(Icons.Rounded.Language, "Browse", tint = AppTheme.c.accent, modifier = Modifier.size(22.dp)) }
 }
 
 @Composable

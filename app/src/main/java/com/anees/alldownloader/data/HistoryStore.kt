@@ -72,6 +72,7 @@ object HistoryStore {
                 put("at", r.createdAt); put("fin", r.finishedAt); put("uri", r.outUri)
                 put("name", r.outName); put("mime", r.mime); put("size", r.sizeBytes); put("err", r.error); put("sec", r.section)
                 put("fld", r.folder); put("idx", r.index); put("chap", r.splitChapters); put("fmt", r.formatId); put("subs", r.subLangs)
+                put("csrc", r.convertSrc); put("cmode", r.convertMode)
             })
         }
     }.toString()
@@ -103,6 +104,8 @@ object HistoryStore {
                 splitChapters = o.optBoolean("chap", false),
                 formatId = o.str("fmt"),
                 subLangs = o.str("subs"),
+                convertSrc = o.str("csrc"),
+                convertMode = o.str("cmode"),
             )
         }
     }

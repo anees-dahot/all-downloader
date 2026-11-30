@@ -70,6 +70,9 @@ data class HomeState(
     val formatId: String? = null,
     val subLangs: Set<String> = emptySet(),
     val splitChapters: Boolean = false,
+    /** Playlist entries already saved in the library. */
+    val savedIds: Set<String> = emptySet(),
+    val loadingMore: Boolean = false,
 )
 
 data class ActiveItem(
@@ -238,7 +241,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         }
                         val existing = if (info.isPlaylist) null else HistoryStore.items.value
                             .firstOrNull { it.status == Status.DONE && (it.url == info.url || it.url == url) }
-                        s.copy(loading = false, info = info, quality = q, existing = existing, selected = if (info.isSearch) emptySet() else info.entries.map { it.id }.toSet(),
+                        val saved = if (info.isPlaylist && !info.isSearch) savedEntryIds(info) else emptySet()
+                        s.copy(loading = false, info = info, quality = q, existing = existing, savedIds = saved,
+                            selected = if (info.isSearch) emptySet() else info.entries.map { it.id }.filter { it !in saved }.toSet(),
                             clipOn = false, clipStart = 0, clipEnd = info.durationSec)
                     }
                 }
@@ -282,13 +287,36 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         fetchJob = viewModelScope.launch {
             runCatching { YtDlpRepository.search(query) }
                 .onSuccess { info ->
-                    _home.update { it.copy(loading = false, info = info, existing = null, selected = emptySet(), clipOn = false) }
+                    _home.update { it.copy(loading = false, info = info, existing = null, savedIds = emptySet(), selected = emptySet(), clipOn = false) }
                 }
                 .onFailure { t ->
                     if (t is kotlinx.coroutines.CancellationException) return@onFailure
                     _home.update { it.copy(loading = false, error = YtDlpRepository.errorLine(t)) }
                 }
         }
+    }
+
+    /** Re-run the current search with more results, keeping what's already ticked. */
+    fun searchMore() {
+        val info = _home.value.info?.takeIf { it.isSearch } ?: return
+        if (_home.value.loadingMore) return
+        val query = info.url.substringAfter(':')
+        _home.update { it.copy(loadingMore = true) }
+        fetchJob = viewModelScope.launch {
+            runCatching { YtDlpRepository.search(query, 60) }
+                .onSuccess { r -> _home.update { s -> if (s.info?.isSearch == true) s.copy(loadingMore = false, info = r, selected = s.selected.filter { id -> r.entries.any { it.id == id } }.toSet()) else s } }
+                .onFailure { t ->
+                    if (t is kotlinx.coroutines.CancellationException) return@onFailure
+                    _home.update { it.copy(loadingMore = false, error = YtDlpRepository.errorLine(t)) }
+                }
+        }
+    }
+
+    private fun savedEntryIds(info: MediaInfo): Set<String> {
+        val done = HistoryStore.items.value.filter { it.status == Status.DONE }
+        val urls = done.map { it.url }.toSet()
+        val ytIds = done.mapNotNull { YT_ID_RE.find(it.url)?.groupValues?.get(1) }.toSet()
+        return info.entries.filter { it.url in urls || it.id in ytIds }.map { it.id }.toSet()
     }
 
     fun enqueue() {
@@ -441,6 +469,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ---------- Library ----------
+    fun convert(rec: DownloadRecord, mode: String) {
+        Queue.enqueueConvert(ctx, rec, mode)
+        _messages.tryEmit(if (mode == "mp3") "Converting to MP3" else "Compressing to ${mode}p")
+    }
     fun setQuery(q: String) = _filter.update { it.copy(query = q) }
     fun setKind(k: Kind?) = _filter.update { it.copy(kind = k) }
 
@@ -548,6 +580,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     companion object {
         private const val TAG_REC = Queue.TAG_REC
         val URL_RE = Regex("""https?://[^\s]+""")
+        private val YT_ID_RE = Regex("""(?:[?&]v=|youtu\.be/|/shorts/)([\w-]{11})""")
         private val BARE_DOMAIN_RE = Regex("""^[\w-]+(\.[\w-]+)+(/|$)""")
         /** A link or bare domain; anything else typed in the field is a search. */
         fun isUrlLike(t: String): Boolean {

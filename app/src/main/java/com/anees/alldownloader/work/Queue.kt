@@ -38,8 +38,27 @@ object Queue {
         ) to isDirect(url)
     }
 
+    /** New record + job that converts a finished library file ("mp3" or a height like "480"). */
+    fun enqueueConvert(ctx: Context, src: DownloadRecord, mode: String) {
+        val suffix = if (mode == "mp3") "MP3" else "${mode}p"
+        val rec = DownloadRecord(
+            id = UUID.randomUUID().toString(), url = src.url, title = "${src.title} ($suffix)", thumb = src.thumb,
+            site = "Convert", uploader = src.uploader, durationSec = src.durationSec,
+            quality = if (mode == "mp3") com.anees.alldownloader.data.Quality.MP3 else com.anees.alldownloader.data.Quality.BEST,
+            status = com.anees.alldownloader.data.Status.QUEUED, createdAt = System.currentTimeMillis(),
+            folder = src.folder, convertSrc = src.id, convertMode = mode,
+        )
+        enqueue(ctx, listOf(rec to false))
+    }
+
     private fun request(rec: DownloadRecord, isDirect: Boolean, infoJson: String?): OneTimeWorkRequest {
         val net = if (Settings.current.wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
+        if (rec.site == "Convert" && rec.convertSrc != null) return OneTimeWorkRequestBuilder<ConvertWorker>()
+            .setInputData(workDataOf(DownloadWorker.KEY_REC_ID to rec.id, DownloadWorker.KEY_TITLE to rec.title))
+            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
+            .addTag(DownloadWorker.TAG)
+            .addTag(TAG_REC + rec.id)
+            .build()
         return OneTimeWorkRequestBuilder<DownloadWorker>()
             .setInputData(
                 workDataOf(

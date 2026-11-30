@@ -202,7 +202,7 @@ class MainActivity : ComponentActivity() {
                                 vm::onUrlTyped, { vm.onShared(it, autoFetch = true) }, { vm.fetch() }, vm::clearHome, vm::setQuality,
                                 { vm.enqueue(); tab = 1 }, vm::toggleEntry, vm::selectAll, vm::fetchSingle, vm::setClip,
                                 { vm.enqueueBatch(); tab = 1 }, vm::useClip, vm::dismissClip, vm::open,
-                                vm::search, vm::toggleWatch, vm::setFormat, vm::setSplit,
+                                vm::search, vm::toggleWatch, vm::setFormat, vm::setSplit, vm::searchMore,
                             ), m,
                         )
                         1 -> DownloadsScreen(
@@ -217,7 +217,7 @@ class MainActivity : ComponentActivity() {
                             LibraryActions(
                                 vm::setQuery, vm::setKind, vm::setSort, vm::open, vm::shareMany,
                                 { vm.redownload(it); tab = 1 }, { r, del -> vm.removeMany(r, del) }, { vm.refreshMissing() }, { vm.toast("Link copied") },
-                                vm::removeMissing, vm::openSource,
+                                vm::removeMissing, vm::openSource, vm::convert,
                             ), m,
                         )
                         else -> SettingsScreen(settings, engine, update, Settings::update, { vm.updateEngine() }, { vm.checkAppUpdate() },

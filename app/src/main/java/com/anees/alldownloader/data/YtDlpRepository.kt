@@ -107,10 +107,10 @@ object YtDlpRepository {
     }
 
     /** In-app search: a flat YouTube search shown like a playlist. */
-    suspend fun search(q: String): MediaInfo = withContext(Dispatchers.IO) {
+    suspend fun search(q: String, count: Int = 25): MediaInfo = withContext(Dispatchers.IO) {
         Engine.await()
-        val r = fetchPlaylist("ytsearch25:$q") ?: error("No results for “$q”")
-        r.copy(title = "Results for “$q”", isSearch = true, url = "ytsearch25:$q")
+        val r = fetchPlaylist("ytsearch$count:$q") ?: error("No results for “$q”")
+        r.copy(title = "Results for “$q”", isSearch = true, url = "ytsearch$count:$q")
     }
 
     /** Newest [limit] entries of a playlist/channel, for new-upload checks. */
@@ -228,7 +228,8 @@ object YtDlpRepository {
             }
             if (s.embedMetadata) addOption("--embed-metadata")
             if (quality.isAudio) {
-                addOption("-f", "ba/b")
+                // A track picked in Advanced (e.g. another language) wins over "best audio".
+                addOption("-f", formatId?.substringAfter('+') ?: "ba/b")
                 addOption("-x")
                 addOption("--audio-format", quality.audio!!)
                 addOption("--audio-quality", "0")

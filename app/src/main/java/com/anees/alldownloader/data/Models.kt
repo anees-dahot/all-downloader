@@ -106,6 +106,9 @@ data class DownloadRecord(
     val formatId: String? = null,
     /** Comma-separated subtitle languages to embed. */
     val subLangs: String? = null,
+    /** Convert/compress jobs: source record id and mode ("mp3" | "720" | "480" | "360"). */
+    val convertSrc: String? = null,
+    val convertMode: String? = null,
 ) {
     /** Quick-started jobs are titled with their URL until yt-dlp names them; show "file.bin · host" meanwhile. */
     val displayTitle: String get() = if (title != url) title else run {
