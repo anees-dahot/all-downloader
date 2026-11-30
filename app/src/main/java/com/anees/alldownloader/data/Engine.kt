@@ -46,7 +46,14 @@ object Engine {
                 _state.value = EngineState.Failed(t.message ?: "Engine failed to start")
                 return@launch
             }
-            if (Settings.current.autoUpdateEngine) runCatching { update() }
+            // Warm the Python runtime so the first link reads faster.
+            runCatching { YoutubeDL.getInstance().execute(com.yausername.youtubedl_android.YoutubeDLRequest(emptyList()).apply { addOption("--version") }) }
+            // Auto-update at most twice a day; it used to run every launch and slow the first fetch.
+            val stamp = java.io.File(app.noBackupFilesDir, "engine-update-check")
+            if (Settings.current.autoUpdateEngine && System.currentTimeMillis() - stamp.lastModified() > 12 * 3600_000L) {
+                runCatching { update() }
+                runCatching { stamp.writeText(""); stamp.setLastModified(System.currentTimeMillis()) }
+            }
         }
     }
 

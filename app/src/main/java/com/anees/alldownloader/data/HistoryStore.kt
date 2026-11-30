@@ -19,7 +19,8 @@ object HistoryStore {
 
     fun init(ctx: Context) {
         file = File(ctx.filesDir, "history.json")
-        _items.value = runCatching { parse(file.readText()) }.getOrElse { emptyList() }
+        // Cancelled records are never shown; drop them so the file doesn't grow forever.
+        _items.value = runCatching { parse(file.readText()) }.getOrElse { emptyList() }.filter { it.status != Status.CANCELLED }
     }
 
     fun get(id: String) = _items.value.firstOrNull { it.id == id }
@@ -33,11 +34,27 @@ object HistoryStore {
         list.map { if (it.id == id) block(it) else it }
     }
 
-    fun remove(ids: Collection<String>) = mutate { list -> list.filterNot { it.id in ids } }
+    /** Many records in one write (big playlists): newest-first order kept. */
+    fun upsertAll(recs: List<DownloadRecord>) = mutate { list ->
+        val byId = recs.associateBy { it.id }
+        val existing = list.map { it.id }.toSet()
+        recs.filter { it.id !in existing }.sortedByDescending { it.createdAt } + list.map { byId[it.id] ?: it }
+    }
+
+    fun modifyAll(ids: Collection<String>, block: (DownloadRecord) -> DownloadRecord) = mutate { list ->
+        val set = ids.toSet(); list.map { if (it.id in set) block(it) else it }
+    }
+
+    fun remove(ids: Collection<String>) = mutate { list -> val set = ids.toSet(); list.filterNot { it.id in set } }
+
+    /** One background writer; bursts of changes collapse into a single file write. */
+    private val writer = java.util.concurrent.Executors.newSingleThreadExecutor { Thread(it, "history-writer") }
+    private val dirty = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private fun mutate(block: (List<DownloadRecord>) -> List<DownloadRecord>) {
-        synchronized(lock) {
-            _items.update(block)
+        synchronized(lock) { _items.update(block) }
+        if (dirty.compareAndSet(false, true)) writer.execute {
+            dirty.set(false)
             runCatching {
                 val tmp = File(file.parentFile, "history.json.tmp")
                 tmp.writeText(serialize(_items.value))
@@ -54,6 +71,7 @@ object HistoryStore {
                 put("dur", r.durationSec); put("q", r.quality.name); put("st", r.status.name)
                 put("at", r.createdAt); put("fin", r.finishedAt); put("uri", r.outUri)
                 put("name", r.outName); put("mime", r.mime); put("size", r.sizeBytes); put("err", r.error); put("sec", r.section)
+                put("fld", r.folder); put("idx", r.index); put("chap", r.splitChapters); put("fmt", r.formatId); put("subs", r.subLangs)
             })
         }
     }.toString()
@@ -80,6 +98,11 @@ object HistoryStore {
                 sizeBytes = o.optLong("size"),
                 error = o.str("err"),
                 section = o.str("sec"),
+                folder = o.str("fld"),
+                index = if (o.isNull("idx")) null else o.optInt("idx"),
+                splitChapters = o.optBoolean("chap", false),
+                formatId = o.str("fmt"),
+                subLangs = o.str("subs"),
             )
         }
     }

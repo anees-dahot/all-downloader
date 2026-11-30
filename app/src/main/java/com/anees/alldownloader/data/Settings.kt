@@ -17,6 +17,12 @@ enum class Accent(val label: String, val light: Long, val dark: Long) {
     TEAL("Teal", 0xFF30B0C7, 0xFF40C8E0),
 }
 enum class ShareAction(val label: String) { ASK("Show quick sheet"), INSTANT("Download right away") }
+enum class NameTemplate(val label: String, val pattern: String) {
+    TITLE("Title", "%(title).80B"),
+    UPLOADER_TITLE("Uploader - Title", "%(uploader).40B - %(title).80B"),
+    TITLE_DATE("Title (Date)", "%(title).80B (%(upload_date>%Y-%m-%d)s)"),
+    DATE_TITLE("Date Title", "%(upload_date>%Y-%m-%d)s %(title).80B"),
+}
 enum class EngineChannel(val label: String) { STABLE("Stable"), NIGHTLY("Nightly") }
 
 data class AppSettings(
@@ -41,6 +47,9 @@ data class AppSettings(
     val clipboardDetect: Boolean = true,
     val shareAction: ShareAction = ShareAction.ASK,
     val haptics: Boolean = true,
+    val playlistFolders: Boolean = true,
+    val numberPlaylist: Boolean = true,
+    val nameTemplate: NameTemplate = NameTemplate.TITLE,
 )
 
 object Settings {
@@ -74,6 +83,9 @@ object Settings {
         clipboardDetect = prefs.getBoolean("clip_detect", true),
         shareAction = runCatching { ShareAction.valueOf(prefs.getString("share_action", null)!!) }.getOrDefault(ShareAction.ASK),
         haptics = prefs.getBoolean("haptics", true),
+        playlistFolders = prefs.getBoolean("pl_folders", true),
+        numberPlaylist = prefs.getBoolean("pl_number", true),
+        nameTemplate = runCatching { NameTemplate.valueOf(prefs.getString("name_tpl", null)!!) }.getOrDefault(NameTemplate.TITLE),
     )
 
     fun update(block: (AppSettings) -> AppSettings) {
@@ -98,6 +110,9 @@ object Settings {
             .putBoolean("clip_detect", s.clipboardDetect)
             .putString("share_action", s.shareAction.name)
             .putBoolean("haptics", s.haptics)
+            .putBoolean("pl_folders", s.playlistFolders)
+            .putBoolean("pl_number", s.numberPlaylist)
+            .putString("name_tpl", s.nameTemplate.name)
             .apply()
         _state.value = s
     }

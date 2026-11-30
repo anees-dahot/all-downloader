@@ -67,6 +67,7 @@ import com.anees.alldownloader.data.Accent
 import com.anees.alldownloader.data.AppSettings
 import com.anees.alldownloader.data.EngineChannel
 import com.anees.alldownloader.data.EngineState
+import com.anees.alldownloader.data.NameTemplate
 import com.anees.alldownloader.data.Quality
 import com.anees.alldownloader.data.ShareAction
 import com.anees.alldownloader.data.Storage
@@ -98,6 +99,9 @@ fun SettingsScreen(
     onCheckUpdate: () -> Unit,
     cacheBytes: () -> Long,
     onClearCache: () -> Unit,
+    watched: List<com.anees.alldownloader.data.Watched>,
+    onUnwatch: (String) -> Unit,
+    onCheckWatch: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val c = AppTheme.c
@@ -166,6 +170,33 @@ fun SettingsScreen(
                 Toggle("Subtitles", Icons.Rounded.Subtitles, c.gray, s.subtitles) { v -> onChange { it.copy(subtitles = v) } }
                 Separator(SEP)
                 Toggle("Skip Sponsors", Icons.Rounded.ContentCut, c.red, s.sponsorBlock) { v -> onChange { it.copy(sponsorBlock = v) } }
+            }
+            Gap(28.dp)
+        }
+        item(key = "naming") {
+            Section("Naming", footer = "Playlist items go into a folder named after the playlist.") {
+                Choice("File Name", Icons.Rounded.Sell, c.indigo, s.nameTemplate.label, NameTemplate.entries.map { it.label }) { i -> onChange { it.copy(nameTemplate = NameTemplate.entries[i]) } }
+                Separator(SEP)
+                Toggle("Playlist Folders", Icons.Rounded.Folder, c.blue, s.playlistFolders) { v -> onChange { it.copy(playlistFolders = v) } }
+                Separator(SEP)
+                Toggle("Number Playlist Items", Icons.Rounded.Layers, c.teal, s.numberPlaylist) { v -> onChange { it.copy(numberPlaylist = v) } }
+            }
+            Gap(28.dp)
+        }
+        item(key = "watch") {
+            Section("Watched Channels", footer = if (watched.isEmpty()) "Open a channel or playlist on Grab and tap Watch to save new uploads automatically." else "Checked about every 12 hours.") {
+                if (watched.isEmpty()) Cell("Nothing watched yet", titleColor = c.secondary)
+                watched.forEachIndexed { i, w ->
+                    if (i > 0) Separator(16.dp)
+                    Cell(
+                        w.title, icon = Icons.Rounded.Refresh, iconColor = c.orange,
+                        subtitle = if (w.lastCheck > 0) "Checked " + android.text.format.DateUtils.getRelativeTimeSpanString(w.lastCheck, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS) else "Not checked yet",
+                    ) { com.anees.alldownloader.ui.components.TextAction("Remove", { onUnwatch(w.id) }, color = c.red) }
+                }
+                if (watched.isNotEmpty()) {
+                    Separator(16.dp)
+                    Cell("Check Now", icon = Icons.Rounded.Refresh, iconColor = c.accent, titleColor = c.accent, onClick = onCheckWatch)
+                }
             }
             Gap(28.dp)
         }

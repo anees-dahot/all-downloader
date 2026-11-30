@@ -20,14 +20,15 @@ import java.io.File
 object Storage {
     const val FOLDER = "AllDownloader"
 
-    fun publish(ctx: Context, file: File, displayName: String = file.name): Pair<String, Long> {
+    fun publish(ctx: Context, file: File, displayName: String = file.name, subfolder: String? = null): Pair<String, Long> {
+        val sub = subfolder?.takeIf { it.isNotBlank() }?.let { "/$it" }.orEmpty()
         val mime = mimeOf(displayName)
         return if (Build.VERSION.SDK_INT >= 29) {
             val resolver = ctx.contentResolver
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, displayName)
                 put(MediaStore.Downloads.MIME_TYPE, mime)
-                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$FOLDER")
+                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$FOLDER$sub")
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
             val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
@@ -41,7 +42,7 @@ object Storage {
             uri.toString() to file.length()
         } else {
             @Suppress("DEPRECATION")
-            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), FOLDER)
+            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), FOLDER + sub)
             dir.mkdirs()
             val dest = uniqueFile(dir, displayName)
             if (!file.renameTo(dest)) file.copyTo(dest, overwrite = false)
@@ -89,6 +90,10 @@ object Storage {
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
             null,
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+
+    /** Playlist title -> safe subfolder name (null when nothing usable is left). */
+    fun folderName(title: String): String? =
+        title.replace(Regex("""[/\\:*?"<>|]"""), "").trim().take(60).trim().trimEnd('.').ifEmpty { null }
 
     val folderLabel get() = "Download/$FOLDER"
 

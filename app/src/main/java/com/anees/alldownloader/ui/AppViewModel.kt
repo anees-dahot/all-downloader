@@ -22,10 +22,14 @@ import com.anees.alldownloader.data.Quality
 import com.anees.alldownloader.data.Settings
 import com.anees.alldownloader.data.Status
 import com.anees.alldownloader.data.Storage
+import com.anees.alldownloader.data.WatchStore
+import com.anees.alldownloader.data.Watched
+import com.anees.alldownloader.work.WatchWorker
 import com.anees.alldownloader.data.YtDlpRepository
 import com.anees.alldownloader.update.AppUpdater
 import com.anees.alldownloader.update.Release
 import com.anees.alldownloader.work.DownloadWorker
+import com.anees.alldownloader.work.Queue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -62,6 +66,10 @@ data class HomeState(
     val clipEnd: Int = 0,
     /** Same link already saved in the library (shown as a gentle heads-up, never a block). */
     val existing: DownloadRecord? = null,
+    /** Advanced format selector ("137+140"); null = use [quality]. */
+    val formatId: String? = null,
+    val subLangs: Set<String> = emptySet(),
+    val splitChapters: Boolean = false,
 )
 
 data class ActiveItem(
@@ -83,6 +91,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val _home = MutableStateFlow(HomeState())
     val home: StateFlow<HomeState> = _home.asStateFlow()
     private var fetchJob: Job? = null
+    private var fetchingKey: String? = null
 
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val messages = _messages.asSharedFlow()
@@ -101,7 +110,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             // Process may have died mid-download; trust WorkManager over our record.
             val st = when {
                 // Just enqueued: WorkManager's flow hasn't caught up yet, so don't flash "Interrupted".
-                r.status.isActive && w == null && System.currentTimeMillis() - (justStarted[r.id] ?: 0L) < 10_000 -> r.status
+                r.status.isActive && w == null && System.currentTimeMillis() - maxOf(justStarted[r.id] ?: 0L, r.createdAt) < 30_000 -> r.status
                 r.status.isActive && w == null -> Status.FAILED
                 r.status.isActive && w!!.state == WorkInfo.State.FAILED -> Status.FAILED
                 r.status.isActive && w!!.state == WorkInfo.State.CANCELLED -> Status.CANCELLED
@@ -161,8 +170,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val links = URL_RE.findAll(url).map { m -> m.value.trimEnd('.', ',', ')', ']') }.distinct().toList()
         it.copy(url = url, error = null, batch = if (links.size > 1) links else emptyList())
     }
+
+    private var autoJob: Job? = null
+    /** Typed/pasted into the field: read the link on its own once it looks complete. */
+    fun onUrlTyped(url: String) {
+        val prev = _home.value.url
+        setUrl(url)
+        autoJob?.cancel()
+        val t = url.trim()
+        if (t == prev.trim() || !URL_RE.matches(t) || _home.value.batch.isNotEmpty()) return
+        // A big jump (paste) fetches at once; typing waits for a pause.
+        val wait = if (t.length - prev.trim().length > 8) 0L else 900L
+        autoJob = viewModelScope.launch { kotlinx.coroutines.delay(wait); if (_home.value.url.trim() == t && _home.value.info?.url != t) fetch() }
+    }
     fun setClip(on: Boolean, start: Int, end: Int) = _home.update { it.copy(clipOn = on, clipStart = start, clipEnd = end) }
-    fun setQuality(q: Quality) = _home.update { it.copy(quality = q) }
+    fun setQuality(q: Quality) = _home.update { it.copy(quality = q, formatId = null) }
+    fun setFormat(id: String?, subs: Set<String>) = _home.update { it.copy(formatId = id, subLangs = subs) }
+    fun setSplit(on: Boolean) = _home.update { it.copy(splitChapters = on, clipOn = if (on) false else it.clipOn) }
     fun clearHome() { fetchJob?.cancel(); _home.value = HomeState() }
 
     /** Pull first URL out of shared or pasted text. */
@@ -197,8 +221,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             _home.update { it.copy(error = "That doesn't look like a link. It should start with http:// or https://") }
             return
         }
+        // Already reading this exact link (auto-fetch beat the button): don't restart it.
+        if (fetchJob?.isActive == true && fetchingKey == "$allowPlaylist|$url") return
+        fetchingKey = "$allowPlaylist|$url"
         fetchJob?.cancel()
-        _home.update { it.copy(loading = true, error = null, info = null) }
+        _home.update { it.copy(loading = true, error = null, info = null, formatId = null, subLangs = emptySet(), splitChapters = false) }
         fetchJob = viewModelScope.launch {
             runCatching { YtDlpRepository.fetchInfo(url, allowPlaylist) }
                 .onSuccess { info ->
@@ -211,9 +238,51 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         }
                         val existing = if (info.isPlaylist) null else HistoryStore.items.value
                             .firstOrNull { it.status == Status.DONE && (it.url == info.url || it.url == url) }
-                        s.copy(loading = false, info = info, quality = q, existing = existing, selected = info.entries.map { it.id }.toSet(),
+                        s.copy(loading = false, info = info, quality = q, existing = existing, selected = if (info.isSearch) emptySet() else info.entries.map { it.id }.toSet(),
                             clipOn = false, clipStart = 0, clipEnd = info.durationSec)
                     }
+                }
+                .onFailure { t ->
+                    if (t is kotlinx.coroutines.CancellationException) return@onFailure
+                    _home.update { it.copy(loading = false, error = YtDlpRepository.errorLine(t)) }
+                }
+        }
+    }
+
+    /** Watch / stop watching the channel or playlist on screen. */
+    fun toggleWatch() {
+        val s = _home.value
+        val info = s.info?.takeIf { it.isPlaylist && !it.isSearch } ?: return
+        val existing = WatchStore.items.value.firstOrNull { it.url == info.url }
+        if (existing != null) {
+            WatchStore.remove(existing.id)
+            _messages.tryEmit("Stopped watching")
+        } else {
+            WatchStore.add(Watched(
+                id = UUID.randomUUID().toString(), url = info.url, title = info.title, thumb = info.thumbnail,
+                quality = s.quality, seenIds = info.entries.map { it.id }.toSet(), lastCheck = System.currentTimeMillis(),
+            ))
+            _messages.tryEmit("Watching for new uploads")
+        }
+        WatchWorker.schedule(ctx)
+    }
+
+    fun unwatch(id: String) { WatchStore.remove(id); WatchWorker.schedule(ctx) }
+    fun checkWatchNow() { WatchWorker.checkNow(ctx); _messages.tryEmit("Checking now") }
+    val watched = WatchStore.items
+
+    /** Text that isn't a link: search YouTube and show the results like a playlist. */
+    fun search(q: String) {
+        val query = q.trim()
+        if (query.isEmpty()) return
+        if (fetchJob?.isActive == true && fetchingKey == "search|$query") return
+        fetchingKey = "search|$query"
+        fetchJob?.cancel()
+        _home.update { it.copy(loading = true, error = null, info = null, formatId = null, subLangs = emptySet(), splitChapters = false) }
+        fetchJob = viewModelScope.launch {
+            runCatching { YtDlpRepository.search(query) }
+                .onSuccess { info ->
+                    _home.update { it.copy(loading = false, info = info, existing = null, selected = emptySet(), clipOn = false) }
                 }
                 .onFailure { t ->
                     if (t is kotlinx.coroutines.CancellationException) return@onFailure
@@ -230,26 +299,32 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val picks = info.entries.filter { it.id in s.selected }
             if (picks.isEmpty()) { _messages.tryEmit("Pick at least one item"); return }
             val base = System.currentTimeMillis()
-            picks.forEachIndexed { i, e ->
-                start(DownloadRecord(
+            val folder = if (Settings.current.playlistFolders && !info.isSearch) Storage.folderName(info.title) else null
+            startAll(picks.mapIndexed { i, e ->
+                DownloadRecord(
                     id = UUID.randomUUID().toString(), url = e.url, title = e.title, thumb = e.thumb,
                     site = info.site.removeSuffix("Tab").removeSuffix("Playlist").ifEmpty { "Playlist" }, uploader = e.uploader ?: info.uploader,
                     durationSec = e.durationSec, quality = quality, status = Status.QUEUED, createdAt = base + i,
-                ), false)
-            }
+                    folder = folder, index = if (folder != null) info.entries.indexOfFirst { it.id == e.id } + 1 else null,
+                ) to false
+            })
             _home.value = HomeState()
             _messages.tryEmit("${picks.size} items added · ${Settings.current.parallel} at a time")
             return
         }
-        val section = if (s.clipOn && !info.isDirect && s.clipEnd > s.clipStart &&
+        val split = s.splitChapters && info.chapters.size >= 2 && !info.isDirect
+        val section = if (!split && s.clipOn && !info.isDirect && s.clipEnd > s.clipStart &&
             (s.clipStart > 0 || s.clipEnd < info.durationSec)) "${s.clipStart}-${s.clipEnd}" else null
         val rec = DownloadRecord(
             id = UUID.randomUUID().toString(), url = info.url, title = info.title, thumb = info.thumbnail,
             site = info.site, uploader = info.uploader,
             durationSec = if (section != null) s.clipEnd - s.clipStart else info.durationSec, quality = quality,
             status = Status.QUEUED, createdAt = System.currentTimeMillis(), section = section,
+            splitChapters = split,
+            formatId = if (info.isDirect) null else s.formatId,
+            subLangs = if (info.isDirect || s.subLangs.isEmpty()) null else s.subLangs.sorted().joinToString(","),
         )
-        start(rec, info.isDirect)
+        start(rec, info.isDirect, info.infoJson?.absolutePath)
         _home.value = HomeState()
         _messages.tryEmit("Added to downloads")
     }
@@ -258,43 +333,30 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun enqueueBatch() {
         val links = _home.value.batch.ifEmpty { return }
         val base = System.currentTimeMillis()
-        links.forEachIndexed { i, u -> quickStart(u, Settings.current.defaultQuality, base + i) }
+        startAll(links.mapIndexed { i, u -> quickRecord(u, Settings.current.defaultQuality, base + i) })
         _home.value = HomeState()
         _messages.tryEmit("${links.size} links added")
     }
 
     /** Start without reading info first (share → instant, batch). */
     fun quickStart(url: String, quality: Quality, at: Long = System.currentTimeMillis()) {
-        val host = runCatching { java.net.URI(url).host.removePrefix("www.").removePrefix("m.") }.getOrNull().orEmpty()
-        start(DownloadRecord(
-            id = UUID.randomUUID().toString(), url = url, title = url, thumb = null,
-            site = host.substringBeforeLast('.').replaceFirstChar { it.uppercase() }, uploader = null, durationSec = 0,
-            quality = quality, status = Status.QUEUED, createdAt = at,
-        ), FILE_RE.containsMatchIn(url))
+        val (rec, direct) = quickRecord(url, quality, at)
+        start(rec, direct)
     }
 
-    private fun start(rec: DownloadRecord, isDirect: Boolean) {
+    private fun quickRecord(url: String, quality: Quality, at: Long) = Queue.quickRecord(url, quality, at)
+
+    private fun start(rec: DownloadRecord, isDirect: Boolean, infoJson: String? = null) {
         justStarted[rec.id] = System.currentTimeMillis()
-        HistoryStore.upsert(rec)
-        val net = if (Settings.current.wifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
-        val req = OneTimeWorkRequestBuilder<DownloadWorker>()
-            .setInputData(
-                workDataOf(
-                    DownloadWorker.KEY_REC_ID to rec.id,
-                    DownloadWorker.KEY_URL to rec.url,
-                    DownloadWorker.KEY_TITLE to rec.title,
-                    DownloadWorker.KEY_QUALITY to rec.quality.name,
-                    DownloadWorker.KEY_DIRECT to isDirect,
-                    DownloadWorker.KEY_SECTION to rec.section,
-                )
-            )
-            .setConstraints(Constraints(requiredNetworkType = net))
-            .setBackoffCriteria(BackoffPolicy.LINEAR, 30, TimeUnit.SECONDS)
-            .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
-            .addTag(DownloadWorker.TAG)
-            .addTag(TAG_REC + rec.id)
-            .build()
-        wm.enqueue(req)
+        Queue.enqueue(ctx, listOf(rec to isDirect), infoJson)
+    }
+
+    /** Big playlists: one store write and one WorkManager transaction instead of hundreds. */
+    private fun startAll(items: List<Pair<DownloadRecord, Boolean>>) {
+        if (items.isEmpty()) return
+        val now = System.currentTimeMillis()
+        items.forEach { justStarted[it.first.id] = now }
+        Queue.enqueue(ctx, items)
     }
 
     private suspend fun requeueWaiting() {
@@ -310,7 +372,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---------- Downloads ----------
     fun cancel(rec: DownloadRecord) {
         wm.cancelAllWorkByTag(TAG_REC + rec.id)
-        HistoryStore.modify(rec.id) { it.copy(status = Status.CANCELLED) }
+        // Removing the record is enough: the worker treats a missing record as cancelled.
+        HistoryStore.remove(listOf(rec.id))
         // Paused or not-yet-started jobs have no worker left to clean their partial files.
         dropPartials(rec.id)
     }
@@ -330,10 +393,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         start(rec.copy(status = Status.QUEUED, error = null), isDirectRec(rec))
     }
 
-    fun pauseAll() = active.value.filter { it.rec.status.isActive }.forEach { pause(it.rec) }
-    fun resumeAll() = active.value.filter { it.rec.status == Status.PAUSED }.forEach { resume(it.rec) }
+    fun pauseAll() {
+        val recs = active.value.filter { it.rec.status.isActive }.map { it.rec }
+        HistoryStore.modifyAll(recs.map { it.id }) { it.copy(status = Status.PAUSED) }
+        recs.forEach { wm.cancelAllWorkByTag(TAG_REC + it.id) }
+    }
+    fun resumeAll() = startAll(active.value.filter { it.rec.status == Status.PAUSED }
+        .map { it.rec.copy(status = Status.QUEUED, error = null) to isDirectRec(it.rec) })
 
-    private fun isDirectRec(rec: DownloadRecord) = rec.site.equals("Generic", true) || FILE_RE.containsMatchIn(rec.url)
+    private fun isDirectRec(rec: DownloadRecord) = rec.site.equals("Generic", true) || Queue.isDirect(rec.url)
 
     fun retry(rec: DownloadRecord) {
         wm.cancelAllWorkByTag(TAG_REC + rec.id)
@@ -345,8 +413,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (rec.status == Status.FAILED) retry(rec)
     }
 
-    fun dismiss(rec: DownloadRecord) { HistoryStore.remove(listOf(rec.id)); dropPartials(rec.id) }
-    fun clearFailed() = active.value.filter { it.rec.status == Status.FAILED }.forEach { dismiss(it.rec) }
+    /** Removing a record always stops its job too, or it would keep downloading unseen. */
+    fun dismiss(rec: DownloadRecord) = dismissMany(listOf(rec))
+
+    private fun dismissMany(recs: List<DownloadRecord>) {
+        if (recs.isEmpty()) return
+        recs.forEach { wm.cancelAllWorkByTag(TAG_REC + it.id) }
+        HistoryStore.remove(recs.map { it.id })
+        recs.forEach { dropPartials(it.id) }
+    }
+
+    fun clearFailed() = dismissMany(active.value.filter { it.rec.status == Status.FAILED }.map { it.rec })
+
+    /** Stop everything in the queue: running, waiting and paused. */
+    fun cancelAll() {
+        val recs = HistoryStore.items.value.filter { it.status.isActive || it.status == Status.PAUSED }
+        HistoryStore.remove(recs.map { it.id })
+        wm.cancelAllWorkByTag(DownloadWorker.TAG)
+        recs.forEach { dropPartials(it.id) }
+        _messages.tryEmit("Cancelled ${recs.size} ${if (recs.size == 1) "download" else "downloads"}")
+    }
 
     fun redownload(rec: DownloadRecord) {
         start(rec.copy(id = UUID.randomUUID().toString(), status = Status.QUEUED, createdAt = System.currentTimeMillis(),
@@ -460,9 +546,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun toast(msg: String) = Toast.makeText(ctx, msg, Toast.LENGTH_SHORT).show()
 
     companion object {
-        private const val TAG_REC = "rec:"
+        private const val TAG_REC = Queue.TAG_REC
         val URL_RE = Regex("""https?://[^\s]+""")
         private val BARE_DOMAIN_RE = Regex("""^[\w-]+(\.[\w-]+)+(/|$)""")
-        private val FILE_RE = Regex("""\.(zip|apk|pdf|rar|7z|exe|dmg|iso|tar|gz|mp4|mkv|mp3|m4a|flac|jpg|png)(\?|$)""", RegexOption.IGNORE_CASE)
+        /** A link or bare domain; anything else typed in the field is a search. */
+        fun isUrlLike(t: String): Boolean {
+            val u = t.trim()
+            return URL_RE.containsMatchIn(u) || (BARE_DOMAIN_RE.containsMatchIn(u) && !u.contains(' '))
+        }
     }
 }

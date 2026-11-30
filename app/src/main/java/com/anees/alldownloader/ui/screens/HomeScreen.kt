@@ -37,6 +37,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -54,6 +55,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -77,6 +80,7 @@ import com.anees.alldownloader.data.DownloadRecord
 import com.anees.alldownloader.data.MediaInfo
 import com.anees.alldownloader.data.PlaylistEntry
 import com.anees.alldownloader.data.Quality
+import com.anees.alldownloader.ui.AppViewModel
 import com.anees.alldownloader.ui.HomeState
 import com.anees.alldownloader.ui.components.Cell
 import com.anees.alldownloader.ui.components.Gap
@@ -117,10 +121,14 @@ class HomeActions(
     val onUseClip: () -> Unit,
     val onDismissClip: () -> Unit,
     val onOpenExisting: (DownloadRecord) -> Unit,
+    val onSearch: (String) -> Unit,
+    val onWatch: () -> Unit,
+    val onFormat: (String?, Set<String>) -> Unit,
+    val onSplit: (Boolean) -> Unit,
 )
 
 @Composable
-fun HomeScreen(state: HomeState, engine: EngineState, clipOffer: String?, a: HomeActions, modifier: Modifier = Modifier) {
+fun HomeScreen(state: HomeState, engine: EngineState, clipOffer: String?, watching: Boolean, a: HomeActions, modifier: Modifier = Modifier) {
     val clipboard = LocalClipboardManager.current
     val focus = LocalFocusManager.current
     val h = rememberHaptics()
@@ -134,18 +142,19 @@ fun HomeScreen(state: HomeState, engine: EngineState, clipOffer: String?, a: Hom
             ) { ClipBanner(clipOffer.orEmpty(), { h.confirm(); a.onUseClip() }, a.onDismissClip) }
         }
         item(key = "input") {
-            LinkInput(state, a.onUrl, { h.tap(); clipboard.getText()?.text?.let(a.onPaste) }, { focus.clearFocus(); a.onFetch() }, a.onClear)
+            LinkInput(state, a.onUrl, { h.tap(); clipboard.getText()?.text?.let(a.onPaste) },
+                { focus.clearFocus(); if (AppViewModel.isUrlLike(state.url)) a.onFetch() else a.onSearch(state.url) }, a.onClear)
         }
         if (state.batch.isNotEmpty()) item(key = "batch") { BatchCard(state.batch) { h.confirm(); a.onBatch() } }
         when {
             info?.isPlaylist == true -> {
-                item(key = "pl-head") { PlaylistHeader(info, state, a) }
+                item(key = "pl-head") { PlaylistHeader(info, state, watching, a) }
                 itemsIndexed(info.entries, key = { _, e -> "e-" + e.id }) { i, e ->
                     EntryRow(e, e.id in state.selected, first = i == 0, last = i == info.entries.lastIndex) { h.tap(); a.onToggle(e.id) }
                 }
                 item(key = "pl-go") {
                     PillButton(
-                        "Download ${state.selected.size} · ${state.quality.short}", { h.confirm(); a.onDownload() },
+                        "Download ${state.selected.size} · ${state.qualityLabel}", { h.confirm(); a.onDownload() },
                         Modifier.fillMaxWidth().padding(16.dp), icon = Icons.Rounded.ArrowDownward, enabled = state.selected.isNotEmpty(),
                     )
                 }
@@ -156,6 +165,8 @@ fun HomeScreen(state: HomeState, engine: EngineState, clipOffer: String?, a: Hom
         }
     }
 }
+
+val HomeState.qualityLabel get() = if (formatId != null) "Custom" else quality.short
 
 val Quality.short get() = if (this == Quality.BEST) "Best" else label.substringBefore(" ·")
 
@@ -187,6 +198,7 @@ private fun ClipBanner(url: String, onUse: () -> Unit, onDismiss: () -> Unit) {
 private fun LinkInput(state: HomeState, onUrl: (String) -> Unit, onPaste: () -> Unit, onFetch: () -> Unit, onClear: () -> Unit) {
     val c = AppTheme.c
     val err = state.error != null
+    val isLink = state.url.isBlank() || AppViewModel.isUrlLike(state.url)
     val border by animateColorAsState(if (err) c.red else Color.Transparent, Motion.default(), label = "b")
     Column(Modifier.padding(horizontal = 16.dp)) {
         Row(
@@ -198,13 +210,13 @@ private fun LinkInput(state: HomeState, onUrl: (String) -> Unit, onPaste: () -> 
             Icon(Icons.Rounded.Link, null, tint = c.secondary, modifier = Modifier.size(20.dp))
             HGap(10.dp)
             Box(Modifier.weight(1f).padding(vertical = 12.dp)) {
-                if (state.url.isEmpty()) Text("Paste a link — or several", style = TextStyles.body, color = c.secondary, maxLines = 1)
+                if (state.url.isEmpty()) Text("Paste a link, or search", style = TextStyles.body, color = c.secondary, maxLines = 1)
                 BasicTextField(
                     value = state.url, onValueChange = onUrl, singleLine = state.batch.isEmpty(), maxLines = 4,
                     textStyle = TextStyles.body.copy(color = c.label),
                     cursorBrush = SolidColor(c.accent),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
-                    keyboardActions = KeyboardActions(onGo = { onFetch() }),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text, imeAction = if (isLink) ImeAction.Go else ImeAction.Search),
+                    keyboardActions = KeyboardActions(onGo = { onFetch() }, onSearch = { onFetch() }),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
@@ -226,7 +238,7 @@ private fun LinkInput(state: HomeState, onUrl: (String) -> Unit, onPaste: () -> 
         if (state.info == null && state.batch.isEmpty()) {
             Gap(12.dp)
             PillButton(
-                if (state.loading) "Reading link…" else "Find Media", onFetch, Modifier.fillMaxWidth(),
+                if (state.loading) (if (isLink) "Reading link…" else "Searching…") else if (isLink) "Find Media" else "Search YouTube", onFetch, Modifier.fillMaxWidth(),
                 enabled = state.url.isNotBlank() && !state.loading, loading = state.loading,
             )
         }
@@ -255,7 +267,7 @@ private fun BatchCard(links: List<String>, onGo: () -> Unit) {
 }
 
 @Composable
-private fun PlaylistHeader(info: MediaInfo, state: HomeState, a: HomeActions) {
+private fun PlaylistHeader(info: MediaInfo, state: HomeState, watching: Boolean, a: HomeActions) {
     val c = AppTheme.c
     Column {
         Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -271,8 +283,12 @@ private fun PlaylistHeader(info: MediaInfo, state: HomeState, a: HomeActions) {
             }
         }
         if (state.url.contains("v=")) TextAction("Only the video in this link", a.onSingle, Modifier.padding(start = 8.dp, top = 6.dp))
+        if (!info.isSearch) TextAction(
+            if (watching) "Watching · tap to stop" else "Watch for new uploads", a.onWatch,
+            Modifier.padding(start = 8.dp, top = 6.dp), color = if (watching) c.green else c.accent,
+        )
         Gap(16.dp)
-        FormatPicker(state.quality, a.onQuality, Modifier.padding(horizontal = 16.dp), playlist = true, info = null)
+        FormatPicker(state.quality, a.onQuality, Modifier.padding(horizontal = 16.dp), playlist = true, info = null, custom = false)
         Gap(22.dp)
         val all = state.selected.size == info.entries.size
         Row(Modifier.padding(start = 32.dp, end = 16.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -380,8 +396,32 @@ private fun PreviewPanel(info: MediaInfo, state: HomeState, a: HomeActions, onDo
         }
         Gap(24.dp)
         if (!info.isDirect) {
-            FormatPicker(state.quality, a.onQuality, Modifier.padding(horizontal = 16.dp), playlist = false, info = info)
-            if (info.durationSec > 0) { Gap(24.dp); ClipSection(info.durationSec, state, a.onClip) }
+            FormatPicker(state.quality, a.onQuality, Modifier.padding(horizontal = 16.dp), playlist = false, info = info, custom = state.formatId != null)
+            if (info.formats.isNotEmpty()) {
+                Gap(16.dp)
+                var sheet by remember { mutableStateOf(false) }
+                Section {
+                    Cell(
+                        "Advanced", icon = Icons.Rounded.Tune, iconColor = c.indigo, chevron = true,
+                        value = when {
+                            state.formatId != null -> "Custom"
+                            state.subLangs.isNotEmpty() -> "Subtitles"
+                            else -> "Auto"
+                        },
+                        onClick = { sheet = true },
+                    )
+                }
+                if (sheet) FormatSheet(info, state.formatId, state.subLangs, { id, subs -> sheet = false; a.onFormat(id, subs) }, { sheet = false })
+            }
+            if (info.chapters.size >= 2 && !info.isDirect) {
+                Gap(16.dp)
+                Section {
+                    Cell("Save each chapter as a separate file (${info.chapters.size} chapters)", icon = Icons.Rounded.ContentCut, iconColor = c.orange) {
+                        AppleSwitch(state.splitChapters, a.onSplit)
+                    }
+                }
+            }
+            if (info.durationSec > 0 && !state.splitChapters) { Gap(24.dp); ClipSection(info.durationSec, state, a.onClip) }
         } else {
             Section(footer = "Direct file — fetched with parallel connections by aria2c.") {
                 Cell("Download file", icon = Icons.Rounded.InsertDriveFile, iconColor = c.blue)
@@ -405,12 +445,12 @@ private fun PreviewPanel(info: MediaInfo, state: HomeState, a: HomeActions, onDo
             }
         }
         Gap(20.dp)
-        val clip = state.clipOn && state.clipEnd > state.clipStart && (state.clipStart > 0 || state.clipEnd < info.durationSec)
+        val clip = !state.splitChapters && state.clipOn && state.clipEnd > state.clipStart && (state.clipStart > 0 || state.clipEnd < info.durationSec)
         PillButton(
             when {
                 info.isDirect -> "Download File"
-                clip -> "Download Clip · ${state.quality.short}"
-                else -> "Download · ${state.quality.short}"
+                clip -> "Download Clip · ${state.qualityLabel}"
+                else -> "Download · ${state.qualityLabel}"
             },
             onDownload, Modifier.fillMaxWidth().padding(horizontal = 16.dp), icon = Icons.Rounded.ArrowDownward,
         )
@@ -419,7 +459,7 @@ private fun PreviewPanel(info: MediaInfo, state: HomeState, a: HomeActions, onDo
 
 /** Video/Audio switch plus quality list with sizes and a checkmark, settings-style. */
 @Composable
-private fun FormatPicker(quality: Quality, onQuality: (Quality) -> Unit, modifier: Modifier, playlist: Boolean, info: MediaInfo?) {
+private fun FormatPicker(quality: Quality, onQuality: (Quality) -> Unit, modifier: Modifier, playlist: Boolean, info: MediaInfo?, custom: Boolean) {
     val c = AppTheme.c
     val h = rememberHaptics()
     var mode by rememberSaveable { mutableIntStateOf(if (quality.isAudio) 1 else 0) }
@@ -434,7 +474,7 @@ private fun FormatPicker(quality: Quality, onQuality: (Quality) -> Unit, modifie
         if (playlist) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 options.forEach { q ->
-                    val on = q == quality
+                    val on = !custom && q == quality
                     val bg by animateColorAsState(if (on) c.accent else c.card, Motion.default(), label = "q")
                     Text(
                         q.short, style = TextStyles.subhead.copy(fontWeight = FontWeight.SemiBold), color = if (on) Color.White else c.label,
@@ -465,7 +505,7 @@ private fun FormatPicker(quality: Quality, onQuality: (Quality) -> Unit, modifie
                         if (size != null) Text("≈ ${fmtBytes(size)}", style = TextStyles.numeric, color = c.secondary)
                         HGap(12.dp)
                         Box(Modifier.size(20.dp), contentAlignment = Alignment.Center) {
-                            androidx.compose.animation.AnimatedVisibility(q == quality, enter = scaleIn(Motion.bouncy()) + fadeIn(), exit = fadeOut(tween(100))) {
+                            androidx.compose.animation.AnimatedVisibility(!custom && q == quality, enter = scaleIn(Motion.bouncy()) + fadeIn(), exit = fadeOut(tween(100))) {
                                 Icon(Icons.Rounded.Check, null, tint = c.accent, modifier = Modifier.size(20.dp))
                             }
                         }

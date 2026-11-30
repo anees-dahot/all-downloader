@@ -161,6 +161,7 @@ class MainActivity : ComponentActivity() {
         val filter by vm.filter.collectAsStateWithLifecycle()
         val missing by vm.missing.collectAsStateWithLifecycle()
         val engine by vm.engine.collectAsStateWithLifecycle()
+        val watched by vm.watched.collectAsStateWithLifecycle()
         val update by vm.update.collectAsStateWithLifecycle()
         val settings by vm.settings.collectAsStateWithLifecycle()
         val clip by vm.clipOffer.collectAsStateWithLifecycle()
@@ -196,18 +197,19 @@ class MainActivity : ComponentActivity() {
                     val m = Modifier.fillMaxSize()
                     when (t) {
                         0 -> HomeScreen(
-                            home, engine, clip,
+                            home, engine, clip, watched.any { it.url == home.info?.url },
                             HomeActions(
-                                vm::setUrl, { vm.onShared(it, autoFetch = true) }, { vm.fetch() }, vm::clearHome, vm::setQuality,
+                                vm::onUrlTyped, { vm.onShared(it, autoFetch = true) }, { vm.fetch() }, vm::clearHome, vm::setQuality,
                                 { vm.enqueue(); tab = 1 }, vm::toggleEntry, vm::selectAll, vm::fetchSingle, vm::setClip,
                                 { vm.enqueueBatch(); tab = 1 }, vm::useClip, vm::dismissClip, vm::open,
+                                vm::search, vm::toggleWatch, vm::setFormat, vm::setSplit,
                             ), m,
                         )
                         1 -> DownloadsScreen(
                             active, settings.wifiOnly,
                             QueueActions(
                                 { vm.cancel(it.rec) }, { vm.pause(it.rec) }, { vm.resume(it.rec) }, { vm.retry(it.rec) }, { vm.dismiss(it.rec) },
-                                vm::clearFailed, vm::pauseAll, vm::resumeAll, { tab = 0 },
+                                vm::clearFailed, vm::pauseAll, vm::resumeAll, vm::cancelAll, { tab = 0 },
                             ), m,
                         )
                         2 -> LibraryScreen(
@@ -219,7 +221,7 @@ class MainActivity : ComponentActivity() {
                             ), m,
                         )
                         else -> SettingsScreen(settings, engine, update, Settings::update, { vm.updateEngine() }, { vm.checkAppUpdate() },
-                            vm::cacheBytes, { vm.clearCache() }, m)
+                            vm::cacheBytes, { vm.clearCache() }, watched, vm::unwatch, vm::checkWatchNow, m)
                     }
                 }
             }

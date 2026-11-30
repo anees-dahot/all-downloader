@@ -46,13 +46,16 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
         // Keyed by record, not by work id, so a retry resumes the .part files.
         val tmp = File(applicationContext.cacheDir, "dl/$recId").apply { mkdirs() }
         val order = HistoryStore.get(recId)?.createdAt ?: 0L
-        HistoryStore.get(recId)?.status?.let { if (it == Status.CANCELLED || it == Status.PAUSED) return Result.success() }
+        // Record gone (dismissed/cleared) or no longer wanted: never download invisibly.
+        if (!wanted()) return Result.success()
 
         setProgress(progressData(-1f, if (runAttemptCount > 0) "Retrying…" else "Waiting in queue", null, null))
         var acquired = false
         var keepTmp = false
         return try {
             DownloadGate.acquire(order, recId); acquired = true
+            // Could have been removed/cancelled while we waited for a slot.
+            if (!wanted()) { keepTmp = HistoryStore.get(recId)?.status == Status.PAUSED; return Result.success() }
             HistoryStore.modify(recId) { it.copy(status = Status.RUNNING, error = null) }
             runCatching { setForeground(foregroundInfo(-1f, "Starting…")) }
             setProgress(progressData(-1f, "Starting…", null, null))
@@ -61,31 +64,54 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
                 // If WorkManager cancels us, kill the yt-dlp process so the blocking call returns.
                 val killer = launch { try { awaitCancellation() } finally { YtDlpRepository.cancel(processId) } }
                 withContext(Dispatchers.IO) {
-                    YtDlpRepository.download(url, quality, isDirect, tmp, processId, inputData.getString(KEY_SECTION), ::onProgress)
+                    val info = inputData.getString(KEY_INFO)?.let(::File)?.takeIf { runAttemptCount == 0 }
+                    YtDlpRepository.download(
+                        url, quality, isDirect, tmp, processId, inputData.getString(KEY_SECTION), info,
+                        inputData.getBoolean(KEY_CHAPTERS, false), inputData.getString(KEY_FORMAT), inputData.getString(KEY_SUBS), ::onProgress,
+                    )
                 }
                 killer.cancel()
             }
+            if (gone()) return Result.success()
             setProgress(progressData(100f, "Saving…", null, null))
-            val (name, saved) = withContext(Dispatchers.IO) {
+            val folder = inputData.getString(KEY_FOLDER)?.takeIf { it.isNotBlank() }
+            val index = inputData.getInt(KEY_INDEX, -1).takeIf { it > 0 }
+            val split = inputData.getBoolean(KEY_CHAPTERS, false)
+            class Out(val name: String, val uri: String, val size: Long, val mime: String)
+            val out = withContext(Dispatchers.IO) {
+                val chapterFiles = if (split) File(tmp, "chapters").listFiles().orEmpty().filter { it.isFile }.sortedBy { it.name } else emptyList()
                 val files = tmp.listFiles().orEmpty().filter {
-                    it.isFile && it.extension.lowercase() !in setOf("part", "ytdl", "temp", "aria2") && !it.name.contains(".part-Frag")
+                    it.isFile && it.name != "cookies.txt" && it.extension.lowercase() !in setOf("part", "ytdl", "temp", "aria2") && !it.name.contains(".part-Frag")
                 }
                 // Prefer real media; side files (subs, cover art) only count when nothing else exists (e.g. a direct image link).
                 val main = files.filter { it.extension.lowercase() !in SIDE_EXT }.maxByOrNull { it.length() }
-                    ?: files.maxByOrNull { it.length() } ?: error("No output file produced")
-                val clean = cleanName(main.name)
-                clean to Storage.publish(applicationContext, main, clean)
+                    ?: files.maxByOrNull { it.length() }
+                if (chapterFiles.isNotEmpty()) {
+                    val rec = HistoryStore.get(recId)
+                    val vt = rec?.title?.takeIf { it != rec.url } ?: main?.let { cleanName(it.name).substringBeforeLast('.') } ?: "Video"
+                    val sub = listOfNotNull(folder, Storage.folderName(vt) ?: "Chapters").joinToString("/")
+                    val saved = chapterFiles.map { Storage.publish(applicationContext, it, cleanName(it.name), sub) }
+                    Out("$vt · ${chapterFiles.size} chapters", saved.first().first, saved.sumOf { it.second }, Storage.mimeOf(chapterFiles.first().name))
+                } else {
+                    main ?: error("No output file produced")
+                    var clean = cleanName(main.name)
+                    if (index != null && Settings.current.numberPlaylist) clean = "%0${if (index >= 100) 3 else 2}d - %s".format(index, clean)
+                    val saved = Storage.publish(applicationContext, main, clean, folder)
+                    Out(clean, saved.first, saved.second, Storage.mimeOf(clean))
+                }
             }
+            val name = out.name
             HistoryStore.modify(recId) {
                 it.copy(
                     title = if (it.title == it.url) name.substringBeforeLast('.') else it.title,
                     status = Status.DONE, finishedAt = System.currentTimeMillis(), error = null,
-                    outUri = saved.first, outName = name, mime = Storage.mimeOf(name), sizeBytes = saved.second,
+                    outUri = out.uri, outName = name, mime = out.mime, sizeBytes = out.size,
                 )
             }
             notifyDone(true, name)
             Result.success(workDataOf(KEY_REC_ID to recId))
         } catch (t: Throwable) {
+            if (abandoned) return Result.success()
             if (isStopped) {
                 // User cancel -> VM already marked CANCELLED. Pause -> keep partials, keep PAUSED.
                 // System stop -> WorkManager reschedules; keep partials.
@@ -115,6 +141,15 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
         }
     }
 
+    /** Expedited work on Android 11 and older runs as a foreground service and needs this. */
+    override suspend fun getForegroundInfo(): ForegroundInfo = foregroundInfo(-1f, "Waiting in queue")
+
+    /** True while the record exists and is queued/running. */
+    private fun wanted() = HistoryStore.get(recId)?.status?.isActive == true
+    /** Dismissed, cleared or cancelled (pause is handled by WorkManager cancel and keeps partials). */
+    private fun gone() = HistoryStore.get(recId).let { it == null || it.status == Status.CANCELLED }
+    @Volatile private var abandoned = false
+
     private fun onProgress(p: Float, eta: Long, line: String) {
         if (line.startsWith("[download] Destination:")) {
             val name = cleanName(line.substringAfterLast('/')).substringBeforeLast('.')
@@ -123,6 +158,12 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
         val now = System.currentTimeMillis()
         if (now - lastPushMs < 400) return
         lastPushMs = now
+        if (gone()) {
+            // Removed from the app while running: stop instead of finishing in the background.
+            abandoned = true
+            YtDlpRepository.cancel(id.toString())
+            return
+        }
         val m = PROGRESS_RE.find(line)
         val total = m?.groupValues?.get(1)
         val speed = m?.groupValues?.get(2)
@@ -210,6 +251,12 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
         const val KEY_QUALITY = "quality"
         const val KEY_DIRECT = "direct"
         const val KEY_SECTION = "section"
+        const val KEY_INFO = "info"
+        const val KEY_FOLDER = "folder"
+        const val KEY_INDEX = "index"
+        const val KEY_CHAPTERS = "chapters"
+        const val KEY_FORMAT = "format"
+        const val KEY_SUBS = "subs"
         const val KEY_PROGRESS = "progress"
         const val KEY_STATUS = "status"
         const val KEY_SPEED = "speed"

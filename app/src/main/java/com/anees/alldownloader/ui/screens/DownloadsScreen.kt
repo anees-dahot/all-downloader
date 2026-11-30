@@ -28,6 +28,10 @@ import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,6 +67,7 @@ class QueueActions(
     val onClearFailed: () -> Unit,
     val onPauseAll: () -> Unit,
     val onResumeAll: () -> Unit,
+    val onCancelAll: () -> Unit,
     val onGoHome: () -> Unit,
 )
 
@@ -73,6 +78,14 @@ fun DownloadsScreen(items: List<ActiveItem>, wifiOnly: Boolean, a: QueueActions,
     val running = items.filter { it.rec.status.isActive }
     val paused = items.filter { it.rec.status == Status.PAUSED }
     val failed = items.filter { it.rec.status == Status.FAILED }
+    var confirmCancel by remember { mutableStateOf(false) }
+    if (confirmCancel) androidx.compose.material3.AlertDialog(
+        onDismissRequest = { confirmCancel = false },
+        title = { Text("Cancel ${running.size + paused.size} downloads?") },
+        text = { Text("Everything in the queue stops and partial files are deleted.") },
+        confirmButton = { androidx.compose.material3.TextButton({ confirmCancel = false; a.onCancelAll() }) { Text("Cancel All", color = c.red) } },
+        dismissButton = { androidx.compose.material3.TextButton({ confirmCancel = false }) { Text("Keep") } },
+    )
     LargeTitleList(
         "Queue", modifier,
         subtitle = when {
@@ -92,6 +105,7 @@ fun DownloadsScreen(items: List<ActiveItem>, wifiOnly: Boolean, a: QueueActions,
                 running.isNotEmpty() -> TextAction("Pause All", { h.tap(); a.onPauseAll() })
                 paused.isNotEmpty() -> TextAction("Resume All", { h.tap(); a.onResumeAll() })
             }
+            if (running.size + paused.size > 1) TextAction("Cancel All", { h.reject(); confirmCancel = true }, color = c.red)
         },
     ) {
         if (items.isEmpty()) item(key = "empty") {
